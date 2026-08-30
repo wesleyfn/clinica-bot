@@ -5,3 +5,7 @@ data/*.json
 *.log
 .txt
 auth*
+*.txt
+*.md
+*test*
+*vscode

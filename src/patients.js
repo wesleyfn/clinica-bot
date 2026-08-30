@@ -1,55 +1,38 @@
-const { normalizarNome, normalizarTelefone } = require("./normalize");
+const {
+  formatarNomeComoCadastrado,
+  normalizarNomeParaComparacao,
+  normalizarTelefone,
+  telefonesEquivalentes,
+} = require("./normalize");
 const { compararPaciente } = require("./ai");
 const { config } = require("./config");
 const { novoId } = require("./store");
 
-/**
- * Calcula uma similaridade simples entre dois nomes.
- */
 function similaridadeNome(a, b) {
-  const x = normalizarNome(a);
-  const y = normalizarNome(b);
+  const x = normalizarNomeParaComparacao(a);
+  const y = normalizarNomeParaComparacao(b);
 
-  if (!x || !y) {
-    return 0;
-  }
-
-  if (x === y) {
-    return 1;
-  }
+  if (!x || !y) return 0;
+  if (x === y) return 1;
 
   const palavrasA = new Set(x.split(" "));
   const palavrasB = new Set(y.split(" "));
 
   let iguais = 0;
-
   for (const palavra of palavrasA) {
-    if (palavrasB.has(palavra)) {
-      iguais++;
-    }
+    if (palavrasB.has(palavra)) iguais++;
   }
 
   return iguais / Math.max(palavrasA.size, palavrasB.size);
 }
 
-/**
- * Procura pacientes que podem ser
- * o mesmo paciente do registro atual.
- */
 function encontrarCandidatos(db, registro) {
-  const telefone = normalizarTelefone(registro.phone);
-
-  const nome = normalizarNome(registro.name);
+  const telefone = registro.phone; // Será normalizado na comparação
+  const nome = normalizarNomeParaComparacao(registro.name);
 
   return db.patients
-
     .map((paciente) => {
-      const telefonePaciente = normalizarTelefone(paciente.phone);
-
-      const telefoneIgual = Boolean(
-        telefone && telefonePaciente && telefone === telefonePaciente,
-      );
-
+      const telefoneIgual = telefonesEquivalentes(telefone, paciente.phone);
       const nomeScore = similaridadeNome(nome, paciente.name);
 
       return {
@@ -59,101 +42,61 @@ function encontrarCandidatos(db, registro) {
         score: telefoneIgual ? 1 : nomeScore,
       };
     })
-
-    .filter((item) => {
-      return item.telefoneIgual || item.nomeScore >= config.reviewThreshold;
-    })
-
+    .filter(
+      (item) => item.telefoneIgual || item.nomeScore >= config.reviewThreshold,
+    )
     .sort((a, b) => b.score - a.score)
-
     .slice(0, 5);
 }
 
-/**
- * Resolve a qual paciente um evento pertence.
- */
 async function resolverPaciente(db, registro, evento) {
   if (!registro) {
     throw new Error(`Registro da IA inexistente para o evento ${evento.id}`);
   }
 
-  /*
-   * Se a IA determinou que isso NÃO é paciente,
-   * simplesmente ignoramos o evento.
-   */
   if (registro.isPatient === false) {
-    return {
-      ignored: true,
-      reason: "not_a_patient",
-    };
+    return { ignored: true, reason: "not_a_patient" };
   }
 
-  const telefone = normalizarTelefone(registro.phone);
+  const telefoneParaSalvar = normalizarTelefone(registro.phone);
+  const nomeParaSalvar = formatarNomeComoCadastrado(registro.name);
+  const nomeComparacao = normalizarNomeParaComparacao(registro.name);
 
-  const nome = normalizarNome(registro.name);
-
-  /*
-   * =====================================================
-   * 1. TELEFONE EXATO
-   * =====================================================
-   */
-
-  if (telefone) {
-    const pacientePorTelefone = db.patients.find((paciente) => {
-      return normalizarTelefone(paciente.phone) === telefone;
-    });
+  // 1. TELEFONE EQUIVALENTE (8 últimos dígitos)
+  if (telefoneParaSalvar) {
+    const pacientePorTelefone = db.patients.find((paciente) =>
+      telefonesEquivalentes(paciente.phone, telefoneParaSalvar),
+    );
 
     if (pacientePorTelefone) {
-      if (!pacientePorTelefone.phone) {
-        pacientePorTelefone.phone = telefone;
-      }
-
+      if (!pacientePorTelefone.phone)
+        pacientePorTelefone.phone = telefoneParaSalvar;
       pacientePorTelefone.updatedAt = new Date().toISOString();
-
-      return {
-        patient: pacientePorTelefone,
-        method: "phone",
-      };
+      return { patient: pacientePorTelefone, method: "phone" };
     }
   }
 
-  /*
-   * =====================================================
-   * 2. NOME EXATO
-   * =====================================================
-   */
-
-  if (nome) {
-    const pacientePorNome = db.patients.find((paciente) => {
-      return normalizarNome(paciente.name) === nome;
-    });
+  // 2. NOME EXATO
+  if (nomeComparacao) {
+    const pacientePorNome = db.patients.find(
+      (paciente) =>
+        normalizarNomeParaComparacao(paciente.name) === nomeComparacao,
+    );
 
     if (pacientePorNome) {
-      if (!pacientePorNome.phone && telefone) {
-        pacientePorNome.phone = telefone;
-      }
-
+      if (!pacientePorNome.phone && telefoneParaSalvar)
+        pacientePorNome.phone = telefoneParaSalvar;
       pacientePorNome.updatedAt = new Date().toISOString();
-
-      return {
-        patient: pacientePorNome,
-        method: "name",
-      };
+      return { patient: pacientePorNome, method: "name" };
     }
   }
 
-  /*
-   * =====================================================
-   * 3. CANDIDATOS + IA
-   * =====================================================
-   */
-
+  // 3. CANDIDATOS + IA
   const candidatos = encontrarCandidatos(db, registro);
 
   if (candidatos.length > 0) {
     const resultadoIA = await compararPaciente(
       registro,
-
       candidatos.map((candidato) => ({
         id: candidato.paciente.id,
         name: candidato.paciente.name,
@@ -162,38 +105,17 @@ async function resolverPaciente(db, registro, evento) {
       })),
     );
 
-    /*
-     * =================================================
-     * IA TEM CERTEZA SUFICIENTE
-     * =================================================
-     */
-
     if (
       resultadoIA.samePatient &&
       resultadoIA.patientId &&
       Number(resultadoIA.confidence || 0) >= config.aiThreshold
     ) {
-      const paciente = db.patients.find(
-        (paciente) => paciente.id === resultadoIA.patientId,
-      );
+      const paciente = db.patients.find((p) => p.id === resultadoIA.patientId);
 
       if (paciente) {
-        if (!paciente.phone && telefone) {
-          paciente.phone = telefone;
-        }
-
+        if (!paciente.phone && telefoneParaSalvar)
+          paciente.phone = telefoneParaSalvar;
         paciente.updatedAt = new Date().toISOString();
-
-        /*
-         * CORREÇÃO:
-         *
-         * Era:
-         *
-         * patient
-         *
-         * Mas a variável existente
-         * é "paciente".
-         */
 
         return {
           patient: paciente,
@@ -203,40 +125,23 @@ async function resolverPaciente(db, registro, evento) {
       }
     }
 
-    /*
-     * =================================================
-     * IA NÃO TEM CERTEZA
-     * =================================================
-     *
-     * Não criamos outro paciente.
-     * Mandamos para revisão.
-     */
-
     return {
       review: {
         id: novoId("review", db.reviews),
         eventId: evento.id,
         eventTitle: evento.summary,
         observed: registro,
-        candidates: candidatos.map((candidato) => ({
-          id: candidato.paciente.id,
-          name: candidato.paciente.name,
-          phone: candidato.paciente.phone,
-          similarity: candidato.score,
+        candidates: candidatos.map((c) => ({
+          id: c.paciente.id,
+          name: c.paciente.name,
+          phone: c.paciente.phone,
+          similarity: c.score,
         })),
         aiResult: resultadoIA,
         createdAt: new Date().toISOString(),
       },
     };
   }
-
-  /*
-   * =====================================================
-   * 4. NENHUM CANDIDATO
-   * =====================================================
-   *
-   * Criamos um paciente novo.
-   */
 
   if (!registro.name) {
     return {
@@ -253,43 +158,20 @@ async function resolverPaciente(db, registro, evento) {
     };
   }
 
-  /*
-   * =====================================================
-   * NOVO PACIENTE
-   * =====================================================
-   */
-
+  // 4. NOVO PACIENTE
   const novoPaciente = {
     id: novoId("patient", db.patients),
-    name: registro.name.trim(),
-    phone: telefone,
-    aliases: [registro.name.trim()],
-    phoneAliases: telefone ? [telefone] : [],
+    name: nomeParaSalvar,
+    phone: telefoneParaSalvar,
+    aliases: [nomeParaSalvar],
+    phoneAliases: telefoneParaSalvar ? [telefoneParaSalvar] : [],
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
 
   db.patients.push(novoPaciente);
 
-  /*
-   * CORREÇÃO IMPORTANTE:
-   *
-   * Paciente novo NÃO foi identificado
-   * pela IA.
-   *
-   * Portanto:
-   *
-   * method: "new"
-   *
-   * e NÃO usamos resultadoIA aqui.
-   */
-
-  return {
-    patient: novoPaciente,
-    method: "new",
-  };
+  return { patient: novoPaciente, method: "new" };
 }
 
-module.exports = {
-  resolverPaciente,
-};
+module.exports = { resolverPaciente };
