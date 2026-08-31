@@ -1,14 +1,8 @@
 const { config } = require("./config");
 
-const {
-  carregarBanco,
-  salvarBanco,
-} = require("./store");
+const { carregarBanco, salvarBanco } = require("./store");
 
-const {
-  pacientesParaLembrar,
-  registrarRecalls,
-} = require("./recalls");
+const { pacientesParaLembrar, registrarRecalls } = require("./recalls");
 
 /**
  * Formata uma data YYYY-MM-DD para DD/MM/YYYY.
@@ -66,18 +60,14 @@ function formatarNomes(pacientes) {
       continue;
     }
 
-    const nome = String(
-      paciente.name,
-    ).trim();
+    const nome = String(paciente.name).trim();
 
     if (!nome) {
       continue;
     }
 
     const existe = nomes.some(
-      (item) =>
-        item.toLowerCase() ===
-        nome.toLowerCase(),
+      (item) => item.toLowerCase() === nome.toLowerCase(),
     );
 
     if (!existe) {
@@ -97,68 +87,45 @@ function formatarNomes(pacientes) {
     return `${nomes[0]} e ${nomes[1]}`;
   }
 
-  return (
-    nomes.slice(0, -1).join(", ") +
-    " e " +
-    nomes[nomes.length - 1]
-  );
+  return nomes.slice(0, -1).join(", ") + " e " + nomes[nomes.length - 1];
 }
 
 /**
  * Cria o relatório que será enviado para a secretária.
  */
 function criarRelatorio(grupos) {
-  const hoje =
-    new Date().toLocaleDateString(
-      "pt-BR",
-    );
+  const hoje = new Date().toLocaleDateString("pt-BR");
+
+  const quantidade = grupos?.length || 0;
 
   let mensagem =
-    `🤖 *Pacientes para lembrar*\n` +
+    `🤖 *${quantidade} ${quantidade === 1 ? "paciente" : "pacientes"} para lembrar*\n` +
     `📅 ${hoje}\n` +
     `⏳ ${config.monthsWithoutVisit} meses ou mais sem visita\n\n`;
 
-  if (!grupos || grupos.length === 0) {
-    return (
-      mensagem +
-      "✅ Nenhum paciente precisa ser lembrado hoje."
-    );
+  if (quantidade === 0) {
+    mensagem += "✅ Nenhum paciente precisa ser lembrado hoje.";
+
+    return mensagem;
   }
 
-  mensagem +=
-    `📋 *${grupos.length} grupo(s) de WhatsApp*\n\n`;
-
   grupos.forEach((grupo, index) => {
-    const nomes = formatarNomes(
-      grupo.patients,
-    );
+    const nomes = formatarNomes(grupo.patients);
 
-    const telefone =
-      formatarTelefone(
-        grupo.phone,
-      );
+    const telefone = formatarTelefone(grupo.phone);
 
-    const data =
-      formatarData(
-        grupo.visit?.date,
-      );
+    const data = formatarData(grupo.visit?.date);
 
     mensagem +=
-      `*${index + 1}. 👤 ${nomes}*\n`;
-
-    mensagem +=
-      `📱 ${telefone}\n`;
-
-    mensagem +=
+      `*${index + 1}. 👤 ${nomes}*\n` +
+      `📱 ${telefone}\n` +
       `📅 Última visita: ${data}\n\n`;
   });
 
-  mensagem +=
-    "📌 *Ação:* lembrar cada grupo de WhatsApp uma única vez.";
+  mensagem += "📌 *Ação:* lembrar cada grupo de WhatsApp uma única vez.";
 
   return mensagem;
 }
-
 /**
  * Envia o relatório para a secretária.
  *
@@ -170,31 +137,19 @@ function criarRelatorio(grupos) {
 async function enviarRelatorio() {
   const db = carregarBanco();
 
-  const grupos =
-    pacientesParaLembrar(db);
+  const grupos = pacientesParaLembrar(db);
 
-  const mensagem =
-    criarRelatorio(grupos);
+  const mensagem = criarRelatorio(grupos);
 
-  console.log(
-    "\n==============================",
-  );
+  console.log("\n==============================");
 
-  console.log(
-    "📋 RELATÓRIO DE RECALL",
-  );
+  console.log("📋 RELATÓRIO DE RECALL");
 
-  console.log(
-    "==============================\n",
-  );
+  console.log("==============================\n");
 
-  console.log(
-    mensagem,
-  );
+  console.log(mensagem);
 
-  console.log(
-    "\n==============================\n",
-  );
+  console.log("\n==============================\n");
 
   /*
    * Nenhum paciente para lembrar.
@@ -202,9 +157,7 @@ async function enviarRelatorio() {
    * Não precisamos conectar ao WhatsApp.
    */
   if (grupos.length === 0) {
-    console.log(
-      "ℹ️ Nenhum recall pendente.",
-    );
+    console.log("ℹ️ Nenhum recall pendente.");
 
     return;
   }
@@ -214,30 +167,18 @@ async function enviarRelatorio() {
    * mostra no terminal, mas NÃO registra recall.
    */
   if (!config.secretaryPhone) {
-    console.log(
-      "⚠️ TELEFONE_SECRETARIA não configurado.",
-    );
+    console.log("⚠️ TELEFONE_SECRETARIA não configurado.");
 
-    console.log(
-      "⚠️ Nenhum recall foi registrado.",
-    );
+    console.log("⚠️ Nenhum recall foi registrado.");
 
     return;
   }
 
-  console.log(
-    "📱 Enviando relatório para a secretária...",
-  );
+  console.log("📱 Enviando relatório para a secretária...");
 
-  const {
-    enviarMensagemWhatsApp,
-  } = require("./whatsapp");
+  const { enviarMensagemWhatsApp } = require("./whatsapp");
 
-  const sucesso =
-    await enviarMensagemWhatsApp(
-      config.secretaryPhone,
-      mensagem,
-    );
+  const sucesso = await enviarMensagemWhatsApp(config.secretaryPhone, mensagem);
 
   /*
    * O ponto mais importante do fluxo.
@@ -261,16 +202,11 @@ async function enviarRelatorio() {
    *
    * Agora podemos registrar os recalls.
    */
-  registrarRecalls(
-    db,
-    grupos,
-  );
+  registrarRecalls(db, grupos);
 
   salvarBanco(db);
 
-  console.log(
-    `✅ ${grupos.length} grupo(s) registrado(s) como lembrado(s).`,
-  );
+  console.log(`✅ ${grupos.length} grupo(s) registrado(s) como lembrado(s).`);
 }
 
 module.exports = {

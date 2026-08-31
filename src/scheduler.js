@@ -1,4 +1,5 @@
 const { garantirBanco, carregarBanco, salvarBanco } = require("./store");
+
 const { run } = require("./bot");
 
 const TIMEZONE = "America/Bahia";
@@ -8,15 +9,22 @@ const MINUTO_RELATORIO = 0;
 
 let executando = false;
 
+// ============================================================
+// DATA/HORA NO TIMEZONE DA CLÍNICA
+// ============================================================
+
 function obterAgora() {
   const partes = new Intl.DateTimeFormat("en-CA", {
     timeZone: TIMEZONE,
+
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
+
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
+
     hourCycle: "h23",
   }).formatToParts(new Date());
 
@@ -32,6 +40,7 @@ function obterAgora() {
     year: Number(valores.year),
     month: Number(valores.month),
     day: Number(valores.day),
+
     hour: Number(valores.hour),
     minute: Number(valores.minute),
     second: Number(valores.second),
@@ -40,39 +49,88 @@ function obterAgora() {
   };
 }
 
+// ============================================================
+// DIA ÚTIL
+// ============================================================
+
 function ehDiaUtil(agora) {
   /*
-   * JS:
+   * Criamos a data em UTC porque a string YYYY-MM-DD
+   * já representa uma data no timezone da clínica.
+   *
+   * Assim não dependemos do timezone do computador/servidor.
+   */
+
+  const data = new Date(`${agora.date}T12:00:00Z`);
+
+  const dia = data.getUTCDay();
+
+  /*
    * 0 = domingo
    * 1 = segunda
-   * ...
+   * 2 = terça
+   * 3 = quarta
+   * 4 = quinta
+   * 5 = sexta
    * 6 = sábado
-   *
-   * Como estamos trabalhando com timezone local,
-   * calculamos o dia usando a data formatada.
    */
-  const data = new Date(`${agora.date}T12:00:00`);
-
-  const dia = data.getDay();
 
   return dia >= 1 && dia <= 5;
 }
 
+// ============================================================
+// CONTROLE DE EXECUÇÃO
+// ============================================================
+
 function relatorioJaExecutadoHoje() {
   const db = carregarBanco();
 
-  return db.state.lastAutomaticReportDate === obterAgora().date;
+  const agora = obterAgora();
+
+  return db.state.lastAutomaticReportDate === agora.date;
 }
 
 function marcarRelatorioExecutadoHoje() {
   const db = carregarBanco();
 
-  db.state.lastAutomaticReportDate = obterAgora().date;
+  const agora = obterAgora();
+
+  db.state.lastAutomaticReportDate = agora.date;
 
   db.state.lastAutomaticReportAt = new Date().toISOString();
 
   salvarBanco(db);
 }
+
+// ============================================================
+// VERIFICA SE JÁ PASSOU DO HORÁRIO
+// ============================================================
+
+function chegouHorarioRelatorio(agora) {
+  const minutosAgora = agora.hour * 60 + agora.minute;
+
+  const minutosRelatorio = HORA_RELATORIO * 60 + MINUTO_RELATORIO;
+
+  /*
+   * IMPORTANTE:
+   *
+   * Antes estávamos fazendo:
+   *
+   * agora.hour === HORA
+   * agora.minute === MINUTO
+   *
+   * Isso podia perder o horário.
+   *
+   * Agora, se já passou do horário e ainda não executou
+   * hoje, ele executa.
+   */
+
+  return minutosAgora >= minutosRelatorio;
+}
+
+// ============================================================
+// EXECUÇÃO
+// ============================================================
 
 async function executarRelatorioAutomatico() {
   if (executando) {
@@ -83,17 +141,45 @@ async function executarRelatorioAutomatico() {
 
   const agora = obterAgora();
 
+  console.log(
+    `🕐 Verificação: ${agora.date} ${String(agora.hour).padStart(
+      2,
+      "0",
+    )}:${String(agora.minute).padStart(2, "0")}:${String(agora.second).padStart(
+      2,
+      "0",
+    )}`,
+  );
+
+  // ----------------------------------------------------------
+  // DIA ÚTIL
+  // ----------------------------------------------------------
+
   if (!ehDiaUtil(agora)) {
     return;
   }
 
-  if (agora.hour !== HORA_RELATORIO || agora.minute !== MINUTO_RELATORIO) {
+  // ----------------------------------------------------------
+  // HORÁRIO
+  // ----------------------------------------------------------
+
+  if (!chegouHorarioRelatorio(agora)) {
     return;
   }
 
+  // ----------------------------------------------------------
+  // JÁ EXECUTADO?
+  // ----------------------------------------------------------
+
   if (relatorioJaExecutadoHoje()) {
+    console.log(`ℹ️ Relatório de ${agora.date} já foi executado.`);
+
     return;
   }
+
+  // ----------------------------------------------------------
+  // EXECUTANDO
+  // ----------------------------------------------------------
 
   executando = true;
 
@@ -104,50 +190,79 @@ async function executarRelatorioAutomatico() {
 
     console.log(`📅 ${agora.date}`);
 
+    console.log(
+      `🕐 Horário atual: ${String(agora.hour).padStart(
+        2,
+        "0",
+      )}:${String(agora.minute).padStart(2, "0")}`,
+    );
+
+    console.log(
+      `🎯 Horário configurado: ${String(HORA_RELATORIO).padStart(
+        2,
+        "0",
+      )}:${String(MINUTO_RELATORIO).padStart(2, "0")}`,
+    );
+
     console.log("========================================\n");
 
     /*
-     * run():
+     * run() faz:
      *
-     * 1. sincroniza Google Calendar
-     * 2. processa novos eventos
-     * 3. identifica pacientes
-     * 4. calcula recalls
-     * 5. envia WhatsApp
-     * 6. registra recalls somente após
-     *    confirmação do WhatsApp
+     * 1. sincronização do Google Calendar
+     * 2. processamento dos eventos
+     * 3. interpretação pela IA
+     * 4. reconciliação dos pacientes
+     * 5. cálculo dos recalls
+     * 6. envio do WhatsApp
+     * 7. registro dos recalls
      */
+
     await run();
 
     /*
-     * Só marcamos o dia como executado
-     * depois que todo o fluxo terminou.
+     * SOMENTE depois que o run() terminou com sucesso
+     * marcamos o relatório como executado.
      */
+
     marcarRelatorioExecutadoHoje();
 
     console.log("\n✅ Execução automática concluída.");
+
+    console.log(`📌 Dia marcado como processado: ${agora.date}`);
   } catch (erro) {
     console.error("\n❌ Falha na execução automática:", erro);
 
     /*
-     * NÃO marcamos o dia como executado.
+     * NÃO marcamos lastAutomaticReportDate.
      *
-     * Assim o processo pode tentar novamente
-     * no próximo ciclo.
+     * Portanto, se o processo continuar rodando,
+     * ele tentará novamente no próximo minuto.
      */
   } finally {
     executando = false;
   }
 }
 
+// ============================================================
+// INICIAR SCHEDULER
+// ============================================================
+
 async function iniciarScheduler() {
   console.log("🤖 Clínica Recall Bot iniciado.");
 
   console.log(`🌎 Timezone: ${TIMEZONE}`);
 
-  console.log("⏰ Relatório: segunda a sexta às 08:00");
+  console.log(
+    `⏰ Relatório: segunda a sexta às ${String(HORA_RELATORIO).padStart(
+      2,
+      "0",
+    )}:${String(MINUTO_RELATORIO).padStart(2, "0")}`,
+  );
 
   garantirBanco();
+
+  console.log("🔄 Scheduler verificando a cada 60 segundos.");
 
   /*
    * Verifica imediatamente.
@@ -155,10 +270,7 @@ async function iniciarScheduler() {
   await executarRelatorioAutomatico();
 
   /*
-   * Depois verifica uma vez por minuto.
-   *
-   * Isso evita depender de setTimeout de 8 horas
-   * e facilita recuperação após reinicialização.
+   * Depois verifica a cada minuto.
    */
   setInterval(async () => {
     try {
@@ -168,6 +280,10 @@ async function iniciarScheduler() {
     }
   }, 60 * 1000);
 }
+
+// ============================================================
+// START
+// ============================================================
 
 iniciarScheduler().catch((erro) => {
   console.error("❌ Scheduler morreu:", erro);

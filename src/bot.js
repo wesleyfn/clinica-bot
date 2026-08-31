@@ -308,8 +308,20 @@ async function main() {
   }
 }
 
-main().catch((erro) => {
-  console.error("\n❌ ERRO:", erro.message);
-  if (process.env.DEBUG === "true") console.error(erro);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((erro) => {
+    console.error("\n❌ ERRO:", erro.message);
+
+    if (process.env.DEBUG === "true") {
+      console.error(erro);
+    }
+
+    process.exit(1);
+  });
+}
+
+module.exports = {
+  run,
+  sync,
+  setup,
+};
