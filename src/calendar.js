@@ -112,7 +112,7 @@ function mapearRegrasPorCor(hexColor) {
 
 function simplificarEvento(evento) {
   const inicio = evento.start?.dateTime || evento.start?.date || null;
-  
+
   // Resolve a cor hexadecimal e aplica as regras mapeadas
   const hexColor = extrairHexColor(evento);
   const regras = mapearRegrasPorCor(hexColor);
@@ -123,10 +123,13 @@ function simplificarEvento(evento) {
     description: evento.description || "",
     date: inicio ? inicio.substring(0, 10) : null,
     start: inicio,
-    colorHex: hexColor, // Nova propriedade contendo o hexadecimal real (ex: '#8e24aa')
-    isPatient: regras.isPatient !== null ? regras.isPatient : undefined, // CORRIGIDO: regras.isPatient
-    status: regras.isPatient !== null ? regras.status : (evento.status || "confirmed"),
+    colorHex: hexColor,
+    isPatient: regras.isPatient !== null ? regras.isPatient : undefined,
+    status:
+      regras.isPatient !== null ? regras.status : evento.status || "confirmed",
     colorId: evento.colorId || null,
+    isDeleted:
+      evento.status === "cancelled" && !evento.summary && !evento.start,
   };
 }
 
@@ -155,33 +158,50 @@ async function buscarTodos(calendar, parametros) {
 
 async function sincronizacaoInicial() {
   const calendar = obterCalendar();
+
   const agora = new Date();
+
   const inicio = new Date(agora);
 
   inicio.setFullYear(inicio.getFullYear() - config.lookbackYears);
+
   inicio.setHours(0, 0, 0, 0);
 
-  console.log(
-    `📅 Buscando todo o período de uma vez (${config.lookbackYears} ano(s))...`,
-  );
+  console.log(`📅 Buscando últimos ${config.lookbackYears} ano(s)...`);
 
-  const eventos = await buscarTodos(calendar, {
-    calendarId: config.calendarId,
-    timeMin: inicio.toISOString(),
-    timeMax: agora.toISOString(),
-  });
+  const eventos = [];
 
-  const response = await calendar.events.list({
-    calendarId: config.calendarId,
-    timeMin: inicio.toISOString(),
-    timeMax: agora.toISOString(),
-    singleEvents: true,
-    maxResults: 1,
-  });
+  let pageToken = undefined;
+  let syncToken = null;
+
+  do {
+    const response = await calendar.events.list({
+      calendarId: config.calendarId,
+
+      timeMin: inicio.toISOString(),
+
+      timeMax: agora.toISOString(),
+
+      singleEvents: true,
+
+      maxResults: 2500,
+
+      pageToken,
+    });
+
+    eventos.push(...(response.data.items || []));
+
+    pageToken = response.data.nextPageToken;
+
+    if (response.data.nextSyncToken) {
+      syncToken = response.data.nextSyncToken;
+    }
+  } while (pageToken);
 
   return {
-    events: eventos,
-    syncToken: response.data.nextSyncToken || null,
+    events: eventos.map(simplificarEvento),
+
+    syncToken,
   };
 }
 

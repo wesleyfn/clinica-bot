@@ -32,6 +32,12 @@ function garantirBanco() {
           setupCompleted: false,
           syncToken: null,
           lastSyncAt: null,
+
+          /*
+           * Controle do scheduler.
+           */
+          lastAutomaticReportDate: null,
+          lastAutomaticReportAt: null,
         };
       }
 
@@ -59,13 +65,26 @@ function salvar(nome, dados) {
 function carregarBanco() {
   garantirBanco();
 
+  const state = ler("state");
+
+  /*
+   * Compatibilidade com banco antigo.
+   */
+  if (!Object.prototype.hasOwnProperty.call(state, "lastAutomaticReportDate")) {
+    state.lastAutomaticReportDate = null;
+  }
+
+  if (!Object.prototype.hasOwnProperty.call(state, "lastAutomaticReportAt")) {
+    state.lastAutomaticReportAt = null;
+  }
+
   return {
     patients: ler("patients"),
     visits: ler("visits"),
     recalls: ler("recalls"),
     reviews: ler("reviews"),
     events: ler("events"),
-    state: ler("state"),
+    state,
   };
 }
 

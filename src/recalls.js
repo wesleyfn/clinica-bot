@@ -1,16 +1,11 @@
 const { config } = require("./config");
 const { novoId } = require("./store");
-const {
-  normalizarTelefone,
-  telefonesEquivalentes,
-} = require("./normalize");
+const { normalizarTelefone } = require("./normalize");
 
 /**
- * Retorna os 8 últimos dígitos de um telefone.
+ * Retorna os 8 últimos dígitos do telefone.
  *
- * DDI e DDD podem aparecer ou desaparecer na agenda.
- * Para recalls, os 8 últimos dígitos são a identidade
- * principal do número.
+ * DDI, DDD e nono dígito são ignorados.
  */
 function ultimosOito(telefone) {
   const numero = normalizarTelefone(telefone);
@@ -23,10 +18,7 @@ function ultimosOito(telefone) {
 }
 
 /**
- * Subtrai uma quantidade de meses de uma data.
- *
- * Exemplo:
- * 29/08/2026 - 6 meses = 28/02/2026
+ * Subtrai meses de uma data.
  */
 function subtrairMeses(data, meses) {
   const resultado = new Date(data);
@@ -42,19 +34,13 @@ function subtrairMeses(data, meses) {
     0,
   ).getDate();
 
-  resultado.setDate(
-    Math.min(diaOriginal, ultimoDiaDoMes),
-  );
+  resultado.setDate(Math.min(diaOriginal, ultimoDiaDoMes));
 
   return resultado;
 }
 
 /**
  * Descobre a última visita válida de cada paciente.
- *
- * db.visits só recebe visitas que passaram pelas regras
- * de presença do bot.js, portanto não precisamos pedir
- * novamente para a IA decidir se foi visita.
  */
 function obterUltimasVisitas(db) {
   const mapa = new Map();
@@ -64,7 +50,9 @@ function obterUltimasVisitas(db) {
       continue;
     }
 
-    // Segurança adicional.
+    /*
+     * Visitas canceladas não contam.
+     */
     if (visita.cancelled || visita.colorId === "11") {
       continue;
     }
@@ -86,17 +74,8 @@ function obterUltimasVisitas(db) {
 /**
  * Agrupa pacientes pelo telefone.
  *
- * A chave do grupo são os 8 últimos dígitos.
- *
- * Exemplo:
- *
- * João  -> 557388656730
- * Maria -> 7388656730
- *
- * Grupo:
- *
- * 388656730? NÃO:
- * Os 8 últimos precisam ser exatamente iguais.
+ * Pessoas com os mesmos 8 últimos dígitos
+ * pertencem ao mesmo grupo de WhatsApp.
  */
 function agruparPorTelefone(db, ultimasVisitas) {
   const grupos = new Map();
@@ -107,6 +86,7 @@ function agruparPorTelefone(db, ultimasVisitas) {
     }
 
     const telefone = normalizarTelefone(paciente.phone);
+
     const chave = ultimosOito(telefone);
 
     if (!chave) {
@@ -131,13 +111,7 @@ function agruparPorTelefone(db, ultimasVisitas) {
     });
 
     /*
-     * Preferimos guardar o número mais completo.
-     *
-     * Ex:
-     * 7388656730
-     * 557388656730
-     *
-     * O segundo é melhor para enviar pelo WhatsApp.
+     * Mantém o telefone mais completo.
      */
     if (telefone.length > grupo.phone.length) {
       grupo.phone = telefone;
@@ -148,31 +122,21 @@ function agruparPorTelefone(db, ultimasVisitas) {
 }
 
 /**
- * Verifica se um grupo já foi lembrado anteriormente.
+ * Descobre o último recall registrado para o grupo.
  *
- * Compatibilidade com banco antigo:
- *
- * - Novo sistema: recall.groupKey
- * - Banco antigo: recall.patientId
- *
- * Assim, se João já recebeu recall e posteriormente
- * Maria aparecer com o mesmo telefone, Maria não gera
- * outro recall.
+ * Retorna null se nunca houve recall.
  */
-function grupoJaFoiLembrado(db, grupo) {
-  return db.recalls.some((recall) => {
+function obterUltimoRecall(db, grupo) {
+  const recalls = db.recalls.filter((recall) => {
     /*
-     * Formato novo.
+     * Banco novo:
      */
     if (recall.groupKey) {
       return recall.groupKey === grupo.key;
     }
 
     /*
-     * Formato antigo.
-     *
-     * Se qualquer paciente desse grupo já foi lembrado,
-     * consideramos o grupo lembrado.
+     * Compatibilidade com banco antigo:
      */
     if (recall.patientId) {
       return grupo.patients.some(
@@ -180,100 +144,176 @@ function grupoJaFoiLembrado(db, grupo) {
       );
     }
 
+    /*
+     * Compatibilidade com recalls
+     * que possuem patientIds.
+     */
+    if (Array.isArray(recall.patientIds)) {
+      return grupo.patients.some((item) =>
+        recall.patientIds.includes(item.patient.id),
+      );
+    }
+
     return false;
   });
+
+  if (recalls.length === 0) {
+    return null;
+  }
+
+  /*
+   * Pega o recall mais recente.
+   */
+  recalls.sort((a, b) => {
+    const dataA = a.remindedAt || a.createdAt || "";
+
+    const dataB = b.remindedAt || b.createdAt || "";
+
+    return dataB.localeCompare(dataA);
+  });
+
+  return recalls[0];
 }
 
 /**
- * Retorna os grupos que precisam ser lembrados.
+ * Verifica se o grupo já foi lembrado
+ * DEPOIS da sua última visita.
  *
- * REGRA:
+ * Essa é a regra mais importante do sistema.
  *
- * Se QUALQUER pessoa que utiliza aquele telefone estiver
- * há 6 meses ou mais sem visita, o grupo inteiro será
- * lembrado junto.
+ * Exemplo:
  *
- * Isso atende:
+ * Recall:
+ * 01/07/2026
  *
- * João
- * Maria
- * João e Maria
+ * Nova visita:
+ * 10/08/2026
  *
- * usando o mesmo número.
+ * Resultado:
+ * false
+ *
+ * O paciente pode entrar novamente em um
+ * novo ciclo.
  */
-function pacientesParaLembrar(
-  db,
-  hoje = new Date(),
-) {
+function grupoJaFoiLembrado(db, grupo) {
+  const ultimoRecall = obterUltimoRecall(db, grupo);
+
+  if (!ultimoRecall) {
+    return false;
+  }
+
+  const dataRecall = ultimoRecall.remindedAt || ultimoRecall.createdAt;
+
+  if (!dataRecall) {
+    return true;
+  }
+
+  const visitas = grupo.patients.map((item) => item.visit).filter(Boolean);
+
+  /*
+   * Já foi lembrado e não existe visita.
+   *
+   * Continua bloqueado.
+   */
+  if (visitas.length === 0) {
+    return true;
+  }
+
+  const ultimaVisita = visitas.reduce((maisRecente, atual) => {
+    if (!maisRecente || atual.date > maisRecente.date) {
+      return atual;
+    }
+
+    return maisRecente;
+  }, null);
+
+  /*
+   * NOVA VISITA DEPOIS DO RECALL.
+   *
+   * Começa novo ciclo.
+   */
+  if (ultimaVisita && ultimaVisita.date > dataRecall.substring(0, 10)) {
+    return false;
+  }
+
+  /*
+   * Não houve nova visita.
+   */
+  return true;
+}
+
+/**
+ * Retorna os grupos que precisam
+ * ser lembrados.
+ */
+function pacientesParaLembrar(db, hoje = new Date()) {
   const meses = config.monthsWithoutVisit;
 
-  const limite = subtrairMeses(
-    hoje,
-    meses,
-  );
+  /*
+   * Ex:
+   *
+   * 30/08/2026
+   * -
+   * 6 meses
+   *
+   * =
+   *
+   * 28/02/2026
+   */
+  const limite = subtrairMeses(hoje, meses);
 
   const ultimasVisitas = obterUltimasVisitas(db);
 
-  const grupos = agruparPorTelefone(
-    db,
-    ultimasVisitas,
-  );
+  const grupos = agruparPorTelefone(db, ultimasVisitas);
 
   const gruposParaLembrar = [];
 
   for (const grupo of grupos) {
     /*
-     * Não conseguimos enviar WhatsApp sem telefone.
+     * Não conseguimos enviar WhatsApp
+     * sem telefone.
      */
     if (!grupo.phone) {
       continue;
     }
 
     /*
-     * Grupo já lembrado anteriormente?
-     *
-     * A secretária só lembra uma vez.
+     * Se já recebeu recall e não houve
+     * uma nova visita depois dele,
+     * não envia novamente.
      */
     if (grupoJaFoiLembrado(db, grupo)) {
       continue;
     }
 
-    const pessoasComVisita = grupo.patients.filter(
-      (item) => item.visit,
-    );
-
     /*
-     * Se nenhuma pessoa possui visita válida,
-     * não temos como saber se houve atendimento.
+     * Precisamos de pelo menos uma visita
+     * válida para calcular o tempo.
      */
+    const pessoasComVisita = grupo.patients.filter((item) => item.visit);
+
     if (pessoasComVisita.length === 0) {
       continue;
     }
 
     /*
-     * Descobre a pessoa mais antiga do grupo.
+     * Pega a pessoa com a visita
+     * mais antiga.
      *
      * Se:
      *
-     * João  -> 2026-07-01
-     * Maria -> 2025-10-10
+     * João  → 2026-07-01
+     * Maria → 2026-01-10
      *
-     * o grupo deve ser lembrado porque Maria está atrasada.
+     * o grupo entra no recall por Maria.
      */
-    const pessoaMaisAntiga =
-      pessoasComVisita.reduce(
-        (maisAntiga, atual) => {
-          if (
-            !maisAntiga ||
-            atual.visit.date < maisAntiga.visit.date
-          ) {
-            return atual;
-          }
+    const pessoaMaisAntiga = pessoasComVisita.reduce((maisAntiga, atual) => {
+      if (!maisAntiga || atual.visit.date < maisAntiga.visit.date) {
+        return atual;
+      }
 
-          return maisAntiga;
-        },
-        null,
-      );
+      return maisAntiga;
+    }, null);
 
     if (!pessoaMaisAntiga) {
       continue;
@@ -286,106 +326,81 @@ function pacientesParaLembrar(
       continue;
     }
 
+    /*
+     * Está elegível.
+     */
     gruposParaLembrar.push({
       groupKey: grupo.key,
 
       phone: grupo.phone,
 
-      patients: grupo.patients.map(
-        (item) => ({
-          id: item.patient.id,
-          name: item.patient.name,
-          phone: item.patient.phone,
-          visit: item.visit,
-        }),
-      ),
+      patients: grupo.patients.map((item) => ({
+        id: item.patient.id,
+
+        name: item.patient.name,
+
+        phone: item.patient.phone,
+
+        visit: item.visit,
+      })),
 
       /*
-       * A data usada no relatório é a mais antiga
-       * do grupo.
+       * A visita mais antiga é usada
+       * como referência do recall.
        */
       visit: pessoaMaisAntiga.visit,
 
-      referencePatientId:
-        pessoaMaisAntiga.patient.id,
+      referencePatientId: pessoaMaisAntiga.patient.id,
     });
   }
 
   /*
    * Mais antigos primeiro.
    */
-  gruposParaLembrar.sort(
-    (a, b) =>
-      a.visit.date.localeCompare(
-        b.visit.date,
-      ),
-  );
+  gruposParaLembrar.sort((a, b) => a.visit.date.localeCompare(b.visit.date));
 
   return gruposParaLembrar;
 }
 
 /**
- * Registra que os grupos foram enviados para a secretária.
- *
- * UM registro por grupo de telefone.
- *
- * Isso é importante:
- *
- * João + Maria
- *
- * gera:
- *
- * 1 recall
- *
- * e não:
- *
- * 2 recalls
+ * Registra que o relatório foi enviado
+ * com sucesso.
  */
 function registrarRecalls(db, grupos) {
   const agora = new Date().toISOString();
 
   for (const grupo of grupos) {
     /*
-     * Segurança para não duplicar caso a função seja
-     * chamada novamente.
+     * Segurança contra duplicação.
      */
     if (grupoJaFoiLembrado(db, grupo)) {
       continue;
     }
 
     db.recalls.push({
-      id: novoId(
-        "recall",
-        db.recalls,
-      ),
+      id: novoId("recall", db.recalls),
 
       /*
-       * NOVA REGRA:
-       * o recall pertence ao grupo de telefone.
+       * Identidade do grupo.
        */
       groupKey: grupo.groupKey,
 
       phone: grupo.phone,
 
       /*
-       * Mantemos referencePatientId para saber
-       * quem estava mais atrasado.
+       * Paciente que estava há mais
+       * tempo sem visita.
        */
-      referencePatientId:
-        grupo.referencePatientId,
+      referencePatientId: grupo.referencePatientId,
 
-      referenceVisitId:
-        grupo.visit.id,
+      referenceVisitId: grupo.visit.id,
 
-      referenceVisitDate:
-        grupo.visit.date,
+      referenceVisitDate: grupo.visit.date,
 
       /*
-       * Mantemos também os pacientes envolvidos.
+       * Todos os pacientes daquele telefone.
        */
-      patientIds: grupo.patients.map(
-        (p) => p.id,
-      ),
+      patientIds: grupo.patients.map((p) => p.id),
 
       remindedAt: agora,
     });
@@ -396,10 +411,10 @@ module.exports = {
   pacientesParaLembrar,
   registrarRecalls,
 
-  // Exportados para facilitar testes.
   obterUltimasVisitas,
   agruparPorTelefone,
   grupoJaFoiLembrado,
+  obterUltimoRecall,
   subtrairMeses,
   ultimosOito,
 };

@@ -1,19 +1,20 @@
 {
   "name": "clinica-bot",
-  "version": "3.0.0",
+  "version": "1.0.0",
   "private": true,
   "main": "src/bot.js",
   "scripts": {
     "setup": "node src/bot.js setup",
     "sync": "node src/bot.js sync",
     "report": "node src/bot.js report",
-    "run": "node src/bot.js run"
+    "run": "node src/bot.js run",
+    "scheduler": "node src/scheduler.js"
   },
   "dependencies": {
     "@google/genai": "^1.0.0",
     "@whiskeysockets/baileys": "^6.7.18",
     "dotenv": "^16.4.7",
-    "googleapis": "^150.0.0",
+    "googleapis": "^144.0.0",
     "pino": "^9.6.0",
     "qrcode": "^1.5.4"
   }

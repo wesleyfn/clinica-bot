@@ -165,6 +165,29 @@ async function processarEventos(db, eventos) {
 
       const resultado = await resolverPaciente(db, interpretacao, evento);
 
+      /*
+       * Evento removido do Google Calendar.
+       *
+       * Precisamos remover:
+       *
+       * 1. evento armazenado
+       * 2. visitas relacionadas
+       *
+       * Caso contrário, uma visita apagada continuaria
+       * contando para o recall.
+       */
+      if (evento.isDeleted) {
+        console.log(`🗑️ Evento removido: ${evento.id}`);
+
+        db.events = db.events.filter((e) => e.id !== evento.id);
+
+        db.visits = db.visits.filter(
+          (visita) => visita.googleEventId !== evento.id,
+        );
+
+        continue;
+      }
+
       if (resultado.review) {
         db.reviews.push(resultado.review);
         revisoes++;

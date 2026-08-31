@@ -11,7 +11,7 @@ const TAMANHO_LOTE = 40;
 const DELAY_ENTRE_LOTES = 4000;
 const MAX_TENTATIVAS = 7;
 const BACKOFF_INICIAL = 8000;
-const MAX_BACKOFF = config.aiMaxBackoffMs || 120000;
+const MAX_BACKOFF = 120000;
 const ARQUIVO_PROGRESSO = path.join(__dirname, "progresso_bot.json");
 
 function esperar(ms) {

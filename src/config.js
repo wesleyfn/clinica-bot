@@ -45,6 +45,10 @@ function validate() {
     missing.push("GEMINI_API_KEY");
   }
 
+  if (!config.secretaryPhone) {
+    console.warn("⚠️ TELEFONE_SECRETARIA não configurado.");
+  }
+
   if (missing.length > 0) {
     throw new Error(`Configuração ausente no .env: ${missing.join(", ")}`);
   }
