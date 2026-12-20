@@ -122,7 +122,7 @@ function criarRelatorio(grupos) {
       `📅 Última visita: ${data}\n\n`;
   });
 
-  mensagem += "⚠ *lembrar cada grupo de WhatsApp uma única vez.";
+  mensagem += "🦷 *lembrar cada paciente uma única vez.*";
 
   return mensagem;
 }

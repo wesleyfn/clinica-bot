@@ -9,3 +9,7 @@ auth_info_baileys/
 data/*.json
 
 *.log
+
+*.zip
+
+*.png
