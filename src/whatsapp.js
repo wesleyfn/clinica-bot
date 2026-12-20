@@ -1,47 +1,81 @@
-const fs = require("fs");
-const path = require("path");
 
-const {
-  makeWASocket,
-  useMultiFileAuthState,
-  DisconnectReason,
-} = require("@whiskeysockets/baileys");
+const path = require("path");
 
 const qrcode = require("qrcode");
 const pino = require("pino");
 
-const DIRETORIO_AUTH = path.join(process.cwd(), "auth_info_baileys");
+const DIRETORIO_AUTH = path.join(
+  process.cwd(),
+  "auth_info_baileys",
+);
 
 let socketAtual = null;
 let conexaoEmAndamento = null;
+let moduloBaileys = null;
+
+// ============================================================
+// CARREGAR BAILEYS (ESM)
+// ============================================================
+
+async function carregarBaileys() {
+  if (!moduloBaileys) {
+    moduloBaileys = await import("@whiskeysockets/baileys");
+  }
+
+  return moduloBaileys;
+}
 
 // ============================================================
 // INICIAR / REUTILIZAR CONEXÃO
 // ============================================================
 
 async function iniciarConexao() {
-  /*
-   * Já existe uma conexão aberta.
-   */
-  if (socketAtual) {
+  if (socketAtual?.status === "open") {
     return socketAtual;
   }
 
-  /*
-   * Já existe uma tentativa de conexão.
-   *
-   * Evita criar dois sockets simultaneamente.
-   */
   if (conexaoEmAndamento) {
     return conexaoEmAndamento;
   }
 
-  conexaoEmAndamento = criarConexao();
+  conexaoEmAndamento = (async () => {
+    try {
+      const { DisconnectReason } = await carregarBaileys();
+
+      let sock = socketAtual;
+
+      // Cria um novo socket somente quando necessário.
+      if (
+        !sock ||
+        sock.status === "destroyed" ||
+        sock.status === "closed"
+      ) {
+        sock = await criarConexao(DisconnectReason);
+      }
+
+      // O Baileys 7 controla a reconexão internamente.
+      await sock.connect();
+
+      return sock;
+    } catch (erro) {
+      console.error(
+        "❌ Erro ao conectar ao WhatsApp:",
+        erro.message,
+      );
+
+      if (
+        socketAtual &&
+        ["closed", "destroyed"].includes(socketAtual.status)
+      ) {
+        socketAtual = null;
+      }
+
+      throw erro;
+    }
+  })();
 
   try {
-    socketAtual = await conexaoEmAndamento;
-
-    return socketAtual;
+    return await conexaoEmAndamento;
   } finally {
     conexaoEmAndamento = null;
   }
@@ -51,8 +85,15 @@ async function iniciarConexao() {
 // CRIAR SOCKET
 // ============================================================
 
-async function criarConexao() {
-  const { state, saveCreds } = await useMultiFileAuthState(DIRETORIO_AUTH);
+async function criarConexao(DisconnectReason) {
+  const {
+    default: makeWASocket,
+    useMultiFileAuthState,
+  } = await carregarBaileys();
+
+  const { state, saveCreds } = await useMultiFileAuthState(
+    DIRETORIO_AUTH,
+  );
 
   const sock = makeWASocket({
     auth: state,
@@ -62,246 +103,233 @@ async function criarConexao() {
     }),
 
     markOnlineOnConnect: false,
+
+    /*
+     * Permite que o Baileys gerencie a reconexão.
+     *
+     * Inclui tratamento automático do código 515,
+     * quedas de conexão e tentativas progressivas.
+     */
+    autoConnect: false,
   });
 
-  /*
-   * IMPORTANTE:
-   *
-   * O WhatsApp pode atualizar as credenciais durante
-   * o primeiro pareamento e durante a reconexão.
-   */
+  socketAtual = sock;
+
+  // ==========================================================
+  // SALVAR CREDENCIAIS
+  // ==========================================================
+
   sock.ev.on("creds.update", saveCreds);
 
-  return new Promise((resolve, reject) => {
-    let resolvido = false;
+  // ==========================================================
+  // ATUALIZAÇÕES DA CONEXÃO
+  // ==========================================================
 
-    sock.ev.on("connection.update", async (update) => {
-      const { connection, qr, lastDisconnect } = update;
+  sock.ev.on("connection.update", async (update) => {
+    const {
+      connection,
+      qr,
+      lastDisconnect,
+    } = update;
 
-      // ====================================================
-      // QR CODE
-      // ====================================================
+    // --------------------------------------------------------
+    // QR CODE
+    // --------------------------------------------------------
 
-      if (qr) {
-        console.log("\n📱 Escaneie o QR Code com o WhatsApp:\n");
+    if (qr) {
+      console.log(
+        "\n📱 Escaneie o QR Code com o WhatsApp:\n",
+      );
 
-        qrcode.toString(
-          qr,
-          {
-            type: "terminal",
-            small: true,
-          },
-          (erro, output) => {
-            if (erro) {
-              console.error("❌ Erro ao gerar QR Code:", erro);
+      qrcode.toString(
+        qr,
+        {
+          type: "terminal",
+          small: true,
+        },
+        (erro, output) => {
+          if (erro) {
+            console.error(
+              "❌ Erro ao gerar QR Code:",
+              erro,
+            );
 
-              return;
-            }
-
-            console.log(output);
-          },
-        );
-      }
-
-      // ====================================================
-      // CONEXÃO ABERTA
-      // ====================================================
-
-      if (connection === "open") {
-        console.log("✅ WhatsApp conectado.");
-
-        if (!resolvido) {
-          resolvido = true;
-          resolve(sock);
-        }
-
-        return;
-      }
-
-      // ====================================================
-      // CONEXÃO FECHADA
-      // ====================================================
-
-      if (connection !== "close") {
-        return;
-      }
-
-      const codigo = lastDisconnect?.error?.output?.statusCode;
-
-      console.log(`⚠️ WhatsApp desconectado. Código: ${codigo}`);
-
-      // ====================================================
-      // 515 = RESTART REQUIRED
-      // ====================================================
-
-      if (codigo === DisconnectReason.restartRequired) {
-        console.log("🔄 WhatsApp solicitou reinicialização da conexão.");
-
-        console.log(
-          "🔄 Reconectando automaticamente com as credenciais salvas...",
-        );
-
-        /*
-         * O 515 acontece normalmente depois do
-         * primeiro pareamento.
-         *
-         * NÃO é logout.
-         *
-         * NÃO devemos apagar auth_info_baileys.
-         *
-         * Criamos um novo socket usando as credenciais
-         * que acabaram de ser salvas.
-         */
-
-        socketAtual = null;
-
-        try {
-          const novoSocket = await criarConexao();
-
-          if (!resolvido) {
-            resolvido = true;
-            resolve(novoSocket);
+            return;
           }
 
-          return;
-        } catch (erro) {
-          if (!resolvido) {
-            resolvido = true;
-            reject(erro);
-          }
+          console.log(output);
+        },
+      );
+    }
 
-          return;
-        }
-      }
+    // --------------------------------------------------------
+    // CONEXÃO ABERTA
+    // --------------------------------------------------------
 
-      // ====================================================
-      // LOGOUT REAL
-      // ====================================================
+    if (connection === "open") {
+      console.log("✅ WhatsApp conectado.");
 
-      if (codigo === DisconnectReason.loggedOut) {
-        socketAtual = null;
+      return;
+    }
 
-        console.error("❌ WhatsApp deslogou esta sessão.");
+    // --------------------------------------------------------
+    // CONEXÃO FECHADA
+    // --------------------------------------------------------
 
-        console.error(
-          "⚠️ Será necessário apagar auth_info_baileys e escanear um novo QR Code.",
-        );
+    if (connection !== "close") {
+      return;
+    }
 
-        if (!resolvido) {
-          resolvido = true;
+    const codigo =
+      lastDisconnect?.error?.output?.statusCode;
 
-          reject(new Error("WhatsApp desconectado por logout."));
-        }
+    console.log(
+      `⚠️ WhatsApp desconectado. Código: ${codigo}`,
+    );
 
-        return;
-      }
+    // --------------------------------------------------------
+    // LOGOUT / CONEXÃO SUBSTITUÍDA
+    // --------------------------------------------------------
 
-      // ====================================================
-      // OUTRAS DESCONEXÕES
-      // ====================================================
+    const encerramentosDefinitivos = [
+      DisconnectReason.loggedOut,
+      DisconnectReason.forbidden,
+      DisconnectReason.multideviceMismatch,
+      DisconnectReason.connectionReplaced,
+    ];
 
+    if (encerramentosDefinitivos.includes(codigo)) {
       socketAtual = null;
 
-      /*
-       * Para erros temporários, tentamos reconectar.
-       *
-       * Não fazemos isso imediatamente de forma recursiva
-       * sem limite, para evitar loop infinito.
-       */
+      console.error(
+        "❌ A sessão do WhatsApp não pode ser reconectada automaticamente.",
+      );
 
-      const reconectar = [
-        DisconnectReason.connectionClosed,
-        DisconnectReason.connectionLost,
-        DisconnectReason.timedOut,
-        DisconnectReason.connectionReplaced,
-        DisconnectReason.unavailableService,
-      ].includes(codigo);
-
-      if (reconectar) {
-        console.log(
-          "🔄 Desconexão temporária. Tentando reconectar em 3 segundos...",
+      if (codigo === DisconnectReason.loggedOut) {
+        console.error(
+          "⚠️ Logout detectado. Será necessário parear novamente.",
         );
 
-        await new Promise((resolve) => setTimeout(resolve, 3000));
-
-        try {
-          const novoSocket = await criarConexao();
-
-          if (!resolvido) {
-            resolvido = true;
-            resolve(novoSocket);
-          }
-
-          return;
-        } catch (erro) {
-          if (!resolvido) {
-            resolvido = true;
-            reject(erro);
-          }
-
-          return;
-        }
+        console.error(
+          "⚠️ Apague auth_info_baileys somente se for realizar um novo pareamento.",
+        );
       }
 
-      // ====================================================
-      // ERRO NÃO TRATADO
-      // ====================================================
-
-      if (!resolvido) {
-        resolvido = true;
-
-        reject(new Error(`WhatsApp desconectado. Código: ${codigo}`));
+      if (codigo === DisconnectReason.connectionReplaced) {
+        console.error(
+          "⚠️ Esta sessão foi substituída por outra conexão.",
+        );
       }
-    });
+
+      return;
+    }
+
+    // --------------------------------------------------------
+    // RECONEXÃO AUTOMÁTICA
+    // --------------------------------------------------------
+
+    /*
+     * Não criamos outro socket aqui.
+     *
+     * Com autoConnect: false, o Baileys 7 possui
+     * uma política própria de reconexão.
+     *
+     * O código 515 também é tratado internamente.
+     */
+
+    console.log(
+      "🔄 O Baileys gerenciará a reconexão automaticamente.",
+    );
   });
+
+  return sock;
 }
 
 // ============================================================
 // ENVIAR MENSAGEM
 // ============================================================
 
-async function enviarMensagemWhatsApp(numeroDestino, texto) {
+async function enviarMensagemWhatsApp(
+  numeroDestino,
+  texto,
+) {
   try {
-    const numero = String(numeroDestino || "").replace(/\D/g, "");
+    const numero = String(
+      numeroDestino || "",
+    ).replace(/\D/g, "");
 
     if (!numero) {
-      throw new Error("Número de destino inválido.");
+      throw new Error(
+        "Número de destino inválido.",
+      );
     }
 
-    if (!texto) {
-      throw new Error("Texto da mensagem está vazio.");
+    if (
+      typeof texto !== "string" ||
+      !texto.trim()
+    ) {
+      throw new Error(
+        "Texto da mensagem está vazio.",
+      );
     }
 
-    console.log(`📱 Verificando WhatsApp: ${numero}`);
+    console.log(
+      `📱 Verificando WhatsApp: ${numero}`,
+    );
 
     const sock = await iniciarConexao();
 
-    /*
-     * Verifica se o número existe no WhatsApp.
-     */
-    const contatos = await sock.onWhatsApp(numero);
+    // --------------------------------------------------------
+    // VERIFICAR SE O NÚMERO POSSUI WHATSAPP
+    // --------------------------------------------------------
+
+    const jidConsulta = `${numero}@s.whatsapp.net`;
+
+    const contatos = await sock.onWhatsApp(
+      jidConsulta,
+    );
 
     const contato = contatos?.[0];
 
-    if (!contato?.exists) {
-      console.log(`❌ ${numero} não possui WhatsApp.`);
+    if (!contato?.exists || !contato?.jid) {
+      console.log(
+        `❌ ${numero} não possui WhatsApp.`,
+      );
 
       return false;
     }
 
-    const jid = contato.jid || `${numero}@s.whatsapp.net`;
+    /*
+     * Utilize o JID retornado pelo WhatsApp.
+     * Na versão 7, os identificadores PN e LID
+     * possuem tratamento específico.
+     */
 
-    console.log(`📤 Enviando mensagem para ${jid}...`);
+    const jid = contato.jid;
+
+    // --------------------------------------------------------
+    // ENVIAR MENSAGEM
+    // --------------------------------------------------------
+
+    console.log(
+      `📤 Enviando mensagem para ${jid}...`,
+    );
 
     await sock.sendMessage(jid, {
       text: texto,
     });
 
-    console.log("🚀 Relatório enviado com sucesso.");
+    console.log(
+      "🚀 Mensagem enviada com sucesso.",
+    );
 
     return true;
+
   } catch (erro) {
-    console.error("❌ Erro no WhatsApp:", erro.message);
+    console.error(
+      "❌ Erro no WhatsApp:",
+      erro.message,
+    );
 
     return false;
   }

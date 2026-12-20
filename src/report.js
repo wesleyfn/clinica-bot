@@ -122,7 +122,7 @@ function criarRelatorio(grupos) {
       `📅 Última visita: ${data}\n\n`;
   });
 
-  mensagem += "📌 *Ação:* lembrar cada grupo de WhatsApp uma única vez.";
+  mensagem += "⚠ *lembrar cada grupo de WhatsApp uma única vez.";
 
   return mensagem;
 }
@@ -159,7 +159,7 @@ async function enviarRelatorio() {
   if (grupos.length === 0) {
     console.log("ℹ️ Nenhum recall pendente.");
 
-    return;
+    // return;
   }
 
   /*
